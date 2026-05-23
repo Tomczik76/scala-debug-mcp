@@ -1,8 +1,8 @@
-package contrapunctus.debugmcp.tools
+package io.github.tomczik76.scaladbg.tools
 
-import contrapunctus.debugmcp.mcp.Tool
-import contrapunctus.debugmcp.mcp.Tool.Schema as S
-import contrapunctus.debugmcp.session.Session
+import io.github.tomczik76.scaladbg.mcp.Tool
+import io.github.tomczik76.scaladbg.mcp.Tool.Schema as S
+import io.github.tomczik76.scaladbg.session.Session
 
 /** Tracepoint = "log named variables when this line is hit, but DO NOT stop".
   *
@@ -36,7 +36,7 @@ object DebugSetTracepoint extends Tool:
     val line = args("line").num.toInt
     val vars = args("log_expressions").arr.map(_.str).toList
     Session.client match
-      case None    => Tool.textError("No active debug session. Call debug_launch_piece first.")
+      case None    => Tool.textError("No active debug session. Call debug_launch first.")
       case Some(c) =>
         c.addTracepoint(file, line, vars)
         Tool.text(

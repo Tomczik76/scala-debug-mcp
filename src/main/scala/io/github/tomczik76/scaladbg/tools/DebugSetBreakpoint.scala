@@ -1,8 +1,8 @@
-package contrapunctus.debugmcp.tools
+package io.github.tomczik76.scaladbg.tools
 
-import contrapunctus.debugmcp.mcp.Tool
-import contrapunctus.debugmcp.mcp.Tool.Schema as S
-import contrapunctus.debugmcp.session.Session
+import io.github.tomczik76.scaladbg.mcp.Tool
+import io.github.tomczik76.scaladbg.mcp.Tool.Schema as S
+import io.github.tomczik76.scaladbg.session.Session
 
 object DebugSetBreakpoint extends Tool:
   val name = "debug_set_breakpoint"
@@ -25,7 +25,7 @@ object DebugSetBreakpoint extends Tool:
     val line = args("line").num.toInt
     val cond = args.obj.get("condition").map(_.str)
     Session.client match
-      case None    => Tool.textError("No active debug session. Call debug_launch_piece first.")
+      case None    => Tool.textError("No active debug session. Call debug_launch first.")
       case Some(c) =>
         c.addBreakpoint(file, line, cond)
         Tool.text(s"Breakpoint added at $file:$line${cond.fold("")(c => s" (condition: $c — unsupported, ignored)")}.")

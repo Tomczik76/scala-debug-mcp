@@ -1,8 +1,8 @@
-package contrapunctus.debugmcp.tools
+package io.github.tomczik76.scaladbg.tools
 
-import contrapunctus.debugmcp.mcp.Tool
-import contrapunctus.debugmcp.mcp.Tool.Schema as S
-import contrapunctus.debugmcp.session.Session
+import io.github.tomczik76.scaladbg.mcp.Tool
+import io.github.tomczik76.scaladbg.mcp.Tool.Schema as S
+import io.github.tomczik76.scaladbg.session.Session
 
 object DebugInspect extends Tool:
   val name = "debug_inspect"

@@ -1,4 +1,4 @@
-package contrapunctus.debugmcp.mcp
+package io.github.tomczik76.scaladbg.mcp
 
 /** A single MCP tool exposed to clients via tools/list and invoked via tools/call. */
 trait Tool:

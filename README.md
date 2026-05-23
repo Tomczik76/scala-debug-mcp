@@ -1,144 +1,201 @@
-# contrapunctus-debug-mcp
+# scala-debug-mcp
 
-An MCP server that lets Claude Code drive a Scala step debugger, designed for iterating on the contrapunctus analysis engine (key/modulation detection, chord identification, etc.) against the corpus benchmark suite.
+An MCP server that lets [Claude Code](https://claude.com/claude-code) (or any MCP client) drive a JVM step debugger. Aimed at iterating on Scala — especially algorithmic / heuristic code where you want to watch decisions get made across many inputs — but works for any JVM language that has line debug info (Scala 2 + 3, Java, Kotlin, etc.).
 
-## Motivating workflow
+The model is **tracepoint-first**: instead of stop / inspect / step, you set tracepoints that log named variables on each hit without stopping execution. One launch produces the full decision trace, which the LLM can then read holistically. Traditional breakpoints work too when you want to stop and probe.
 
-> "WTC Book 1 Fugue 5 measure 23: modulation to V should be detected but isn't. Why?"
+## Why
 
-1. Claude calls `debug_set_tracepoint` at the modulation detector entry, logging `(measure, keyCandidates.map(c => c.key -> c.score))`.
-2. Claude calls `debug_launch_piece` for just that fugue (no full suite — too slow).
-3. The piece runs end-to-end; the MCP server returns the full tracepoint log.
-4. Claude reads the log and sees the V-key score is too low at measure 23.
-5. Claude calls `debug_set_breakpoint` at the score-aggregation function, conditional on `measure == 23`, and re-launches.
-6. At the stop, Claude calls `debug_evaluate` to probe candidate scores under different weightings.
-7. Claude edits the heuristic, re-launches. Confirm the fix didn't regress other pieces by running the full benchmark suite (no debugger).
+LLM debugging loops with vanilla print-debugging are slow:
 
-The win over "edit println, recompile, rerun" is roughly 10×: one warm session, structured trace data, expression evaluation against live state.
+1. Edit code to add `println(...)` at the candidate spot
+2. Recompile (cold sbt = 30s+ on a real project)
+3. Run, scroll terminal, grep
+4. Realize you want another value, GOTO 1
+
+With this server it's:
+
+1. Set a tracepoint with named variables — no code edit
+2. Launch the target — one warm session, structured trace returned
+3. Add / move / remove tracepoints without recompiling
+4. Read the trace as JSON, not console scrollback
+
+Tracepoints + structured returns are where this earns its keep. Stop-and-step still exists for the cases where you genuinely need to pause and probe object graphs.
 
 ## Tool surface
 
-All tools speak through one persistent debug session.
+All ten tools speak through one persistent debug session. Single-session by design — Claude rarely needs parallel debuggers, and the simplification (no session IDs in every call) is worth it.
 
 ### Lifecycle
-- `debug_launch_piece(corpus_path, test_filter?, breakpoints?, tracepoints?)` — launch one piece with debugger attached, returns initial stop info (or trace log if no breakpoints).
-- `debug_continue()` — resume until next stop or termination.
+- `debug_launch(main_class, classpath, args?, jvm_args?, cwd?, breakpoints?, tracepoints?)` — spawn a JVM with JDWP, attach, apply initial breakpoints/tracepoints in the same call, resume. Returns the first stop snapshot or completion + trace size.
+- `debug_continue()` — resume until next stop or termination. Blocks up to 120s.
 - `debug_terminate()` — kill the debuggee, free the session.
 
 ### Inspection
-- `debug_inspect(frame?, evaluate?)` — at the current stop, return stack frames + locals + arbitrarily evaluated expressions. One call, dense return.
-- `debug_evaluate(expression, frame?)` — run a Scala expression against live runtime state. The killer feature for testing hypothesis fixes without recompiling.
+- `debug_inspect(frame_index?)` — at the current stop, return frame info (file, line, method), locals, and the full stack. One call, dense JSON return — designed for low context cost.
+- `debug_evaluate(expression, frame_index?)` — *stub.* Pending scala-debug-adapter integration for arbitrary Scala expression eval. Use `debug_inspect` for variable lookup today.
 
 ### Stepping
-- `debug_step(kind, until?)` — `over` | `into` | `out`. The optional `until` is a predicate expression that's evaluated at each stop, looping silently until it returns true. Replaces N round-trips for "step until measure == 24".
+- `debug_step(kind, until?)` — *stub.* `over`/`into`/`out` + optional `until` predicate. Pending wire-up. Use `debug_continue` for now.
 
 ### Breakpoints & tracepoints
-- `debug_set_breakpoint(file, line, condition?, hit_condition?)` — stops execution. Returns the actual bound line (may differ from requested due to inlining).
-- `debug_set_tracepoint(file, line, log_expressions)` — does NOT stop execution; evaluates expressions and appends to trace log each time hit. Way faster than stop/inspect/continue for many-iteration debugging.
-- `debug_get_trace_log()` — return accumulated tracepoint data as structured JSON.
-- `debug_clear_breakpoints()` — fresh start.
+- `debug_set_breakpoint(file, line, condition?, hit_condition?)` — stops execution. Matched by source-file basename against JDI `sourceName`. Deferred binding via `ClassPrepareEvent` when the class isn't loaded yet.
+- `debug_set_tracepoint(file, line, log_expressions)` — does NOT stop. Captures named local variables (or fields on `this`) and appends to the trace log. Way faster than stop/inspect/continue for many-iteration debugging.
+- `debug_get_trace_log(limit?, offset?, file_filter?, since_ordinal?)` — return accumulated tracepoint output as structured JSON, paginated.
+- `debug_clear_breakpoints()` — fresh start. Trace log preserved (use `debug_terminate` to fully reset).
 
-## Architecture
+## How it works
 
 ```
-┌───────────────────────┐    JSON-RPC over stdio
-│ Claude Code           │ ◄─────────────────────────┐
-└───────────────────────┘                           │
-                                                    ▼
-                                       ┌────────────────────────┐
-                                       │ contrapunctus-debug-mcp│
-                                       │ (this project)         │
-                                       │                        │
-                                       │  ┌──────────────────┐  │
-                                       │  │ MCP server (TS-  │  │
-                                       │  │ shaped JSON-RPC) │  │
-                                       │  └────────┬─────────┘  │
-                                       │           │            │
-                                       │  ┌────────▼─────────┐  │
-                                       │  │ Session +        │  │
-                                       │  │ DapClient        │  │
-                                       │  └────────┬─────────┘  │
-                                       └───────────┼────────────┘
-                                                   │ DAP
-                                                   ▼
-                                       ┌────────────────────────┐
-                                       │ scala-debug-adapter    │
-                                       │ (subprocess)           │
-                                       └───────────┬────────────┘
-                                                   │ JDWP
-                                                   ▼
-                                       ┌────────────────────────┐
-                                       │ Test JVM running       │
-                                       │ corpus analysis        │
-                                       └────────────────────────┘
+┌─────────────────┐    JSON-RPC over stdio
+│   MCP client    │ ◄─────────────────────────┐
+│ (Claude Code)   │                           │
+└─────────────────┘                           │
+                                              ▼
+                                  ┌────────────────────────┐
+                                  │   scala-debug-mcp      │
+                                  │                        │
+                                  │  ┌──────────────────┐  │
+                                  │  │   MCP server     │  │
+                                  │  │  (JSON-RPC)      │  │
+                                  │  └────────┬─────────┘  │
+                                  │           │            │
+                                  │  ┌────────▼─────────┐  │
+                                  │  │  Session +       │  │
+                                  │  │  JdiClient       │  │
+                                  │  └────────┬─────────┘  │
+                                  └───────────┼────────────┘
+                                              │ JDWP
+                                              ▼
+                                  ┌────────────────────────┐
+                                  │ Target JVM (debuggee)  │
+                                  │ launched with          │
+                                  │ -agentlib:jdwp=...     │
+                                  └────────────────────────┘
 ```
 
-## Status
+Uses **JDI** (Java Debug Interface, built into the JDK) directly — no external debug-adapter dependency. Trade-off vs scala-debug-adapter + DAP:
 
-**Working end-to-end:**
-- ✅ MCP stdio server (initialize, tools/list, tools/call)
-- ✅ JDI-based debugger client (attach via JDWP, event pump, deferred breakpoint binding via ClassPrepareEvent)
-- ✅ JVM launcher (spawn target with `-agentlib:jdwp=...,suspend=y`)
-- ✅ `debug_launch_piece` with `main_class` + `classpath` — launches, attaches, applies initial breakpoints/tracepoints, runs
-- ✅ `debug_set_breakpoint` — line-level breakpoints with deferred binding for classes not yet loaded
-- ✅ `debug_set_tracepoint` — log named local variables (or `this`-fields) on each hit without stopping; values via `.toString()` on the debuggee
-- ✅ `debug_inspect` — file/line/method + locals + stack at current stop
-- ✅ `debug_continue` — resume to next stop or termination, blocking up to 120s
-- ✅ `debug_get_trace_log` — structured JSON, paginated, file/ordinal filters
-- ✅ `debug_clear_breakpoints`, `debug_terminate`
+- ✅ No external deps; works anywhere a JDK 21+ runs.
+- ✅ Same debugger primitives — breakpoints, locals, evaluate.
+- ❌ No arbitrary Scala expression evaluation. Variables only.
+- ❌ No automatic source-file/inline mapping for inlined methods.
 
-**Stubbed (next iterations):**
-- ⬜ Arbitrary Scala expression evaluation — needs scala-debug-adapter or scala-3-evaluator integration. Until then, `log_expressions` entries must be local variable names, and `debug_evaluate` returns a stub.
-- ⬜ `debug_step` (over/in/out/until) — needs `EventRequestManager.createStepRequest` wiring + the `until`-predicate loop. Use `debug_continue` for now.
-- ⬜ Breakpoint conditions / hit counts — schema present but ignored, pending expression eval.
-- ⬜ `corpus_path` mode — automated mapping from "wtc1/fugue5" → (main_class, classpath, test_filter) by reading `.bloop/*.json`. Today, pass `main_class` + `classpath` explicitly.
+If you want expression eval and richer Scala-3 source mapping later, swap the JDI layer for scala-debug-adapter — the MCP tool surface stays unchanged.
 
-## Smoke-tested scenarios
+## Quick start
 
-A tiny Java target (`SmokeTarget.java`, loops 5x with `i`, `doubled`, `sum`, `label` locals) verifies the full pipeline:
+```bash
+git clone https://github.com/<you>/scala-debug-mcp
+cd scala-debug-mcp
+sbt compile
+```
 
-**Tracepoint scenario** — launch with one tracepoint, log 4 variables per iteration. Result: 5 ordered entries, each with all 4 variables stringified correctly.
-
-**Breakpoint scenario** — launch with one breakpoint. Stops at iteration 1 (`i=1, sum=2`), inspect, continue, stops at iteration 2 (`i=2, sum=6`), inspect.
-
-Both flows pass on JDK 21 with the JdiClient in [src/main/scala/.../jdi/](src/main/scala/contrapunctus/debugmcp/jdi/).
-
-## Known gotchas (and why they bit during development)
-
-- **ClassPrepareEvent suspend policy MUST be SUSPEND_ALL.** With SUSPEND_NONE, the VM races ahead while our handler binds the breakpoint, and we miss early iterations. The first 3 of 5 iterations were missed before this fix.
-- **`locationsOfLine(N)` can return multiple locations.** Javac/scalac emit multiple line entries for string-concat-heavy lines and lambda lifting. Binding to all of them produces N hits per source-line execution. We bind only to `locs.head` to get one hit per logical line.
-- **`invokeMethod` for `.toString()` must use `INVOKE_SINGLE_THREADED`.** Otherwise other suspended threads can deadlock if they hold locks the toString implementation needs.
-
-## Connecting to Claude Code
-
-Once built:
+Wire into Claude Code via `.mcp.json` or `~/.claude/mcp.json`:
 
 ```jsonc
-// .mcp.json or ~/.claude/mcp.json
 {
   "mcpServers": {
-    "contrapunctus-debug": {
+    "scala-debug": {
       "command": "sbt",
       "args": ["--no-colors", "-Dsbt.log.noformat=true", "run"],
-      "cwd": "/path/to/contrapunctus-debug-mcp"
+      "cwd": "/absolute/path/to/scala-debug-mcp"
     }
   }
 }
 ```
 
-For production use, package as a native image or assembly jar so startup is fast.
+(For production, package as an assembly jar so startup is fast — `sbt assembly`, then run `java -jar`. The sbt-fronted command is fine for local iteration.)
 
-## Why not just use sbt + println debugging?
+### Smoke test
 
-You can. But:
+A tiny Java target verifies the full pipeline. Compile it with debug info:
 
-- Each iteration costs sbt cold-start time (10-30s) and full recompile.
-- Adding `println(s"key=$key score=$score")` mid-algorithm requires code edits per probe.
-- Numeric output dumps into terminal as wall of text, no structure.
-- Can't probe "what if this weight were 0.5?" without editing and re-running.
+```bash
+cat > /tmp/SmokeTarget.java <<'EOF'
+public class SmokeTarget {
+  public static void main(String[] args) throws InterruptedException {
+    int sum = 0;
+    String label = "trace";
+    for (int i = 1; i <= 5; i++) {
+      int doubled = i * 2;
+      sum += doubled;
+      System.out.println(label + ": i=" + i + " doubled=" + doubled + " sum=" + sum);
+      Thread.sleep(20);
+    }
+  }
+}
+EOF
+javac -g -d /tmp/smoke /tmp/SmokeTarget.java
+```
 
-Tracepoints + `debug_evaluate` solve all four. The MCP server is the glue that makes them accessible to Claude as one cohesive interface.
+Drive it through the server (tracepoint at line 8, log 4 variables):
 
-## Why a separate repo from contrapunctus?
+```bash
+{
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+  printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"debug_launch","arguments":{"main_class":"SmokeTarget","classpath":["/tmp/smoke"],"tracepoints":[{"file":"SmokeTarget.java","line":8,"log_expressions":["i","doubled","sum","label"]}]}}}'
+  printf '%s\n' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"debug_get_trace_log","arguments":{}}}'
+  printf '%s\n' '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"debug_terminate","arguments":{}}}'
+} | sbt --no-colors -error 'run' | jq -c '.result.content[0].text // .error'
+```
 
-The MCP server isn't contrapunctus-specific — it debugs any Scala JVM code via DAP. It only *happens* to be tuned for corpus benchmark workflows in its tool naming and docs. Keeping it separate avoids polluting the contrapunctus build with debugger infrastructure dependencies.
+You should see 5 trace entries, one per loop iteration, with `i/doubled/sum/label` captured at each.
+
+## Status
+
+**Working end-to-end:**
+- ✅ MCP stdio server (initialize, tools/list, tools/call)
+- ✅ JDI-based debugger (attach via JDWP, event pump, deferred breakpoint binding)
+- ✅ JVM launcher (spawn with `-agentlib:jdwp=...,suspend=y`)
+- ✅ Breakpoints, tracepoints, inspect, continue, terminate, get-trace-log, clear-breakpoints
+- ✅ Variable value rendering via `.toString()` on the debuggee with watchdog timeout
+- ✅ Tested against Java (smoke target) and Scala 3 (real ~10kLOC project)
+
+**Stubbed (next iterations):**
+- ⬜ `debug_evaluate` — arbitrary expression eval. Needs scala-debug-adapter or scala-3-evaluator integration.
+- ⬜ `debug_step` (over/in/out/until) — needs `EventRequestManager.createStepRequest` wiring.
+- ⬜ Breakpoint conditions / hit counts — schema present but ignored, pending expression eval.
+
+## Known gotchas (learned the hard way)
+
+- **`ClassPrepareEvent` suspend policy MUST be `SUSPEND_ALL`.** With `SUSPEND_NONE`, the VM races ahead while the event handler binds the breakpoint, and early iterations are missed.
+- **`locationsOfLine(N)` can return multiple bytecode locations per source line.** String-concat-heavy or lambda-heavy lines especially. Binding to all produces N hits per logical line. Bind only to `locs.head` for one hit per source-line execution.
+- **`invokeMethod` for `.toString()` should NOT use `INVOKE_SINGLE_THREADED`.** Counter-intuitive but: with single-threaded, other debuggee threads stay suspended during the invocation. If the toString needs a class that hasn't been loaded yet (touched any enum / case class), the JVM's `<clinit>` lock might be held by a suspended thread → deadlock. Pass `0` instead; let all threads run during the invocation.
+- **Stringify large collections can be slow.** A 278-element `Vector.toString` via JDI takes a noticeable fraction of a second. The server has a 2s watchdog timeout on each invokeMethod call. If a future case becomes pathological, manual rendering (size + first-N elements via direct field access) is the escape hatch.
+
+All three of these were hit during real debugging sessions and are documented inline at the relevant places in `JdiClient.scala`.
+
+## Architecture
+
+Seventeen Scala files, ~1100 lines total. Layout:
+
+```
+src/main/scala/io/github/tomczik76/scaladbg/
+├── Main.scala
+├── mcp/
+│   ├── Server.scala        # JSON-RPC stdio loop
+│   └── Tool.scala          # Tool framework + schema helpers
+├── jdi/
+│   ├── JdiClient.scala     # JDI wrapper: attach, breakpoints, event pump, snapshot
+│   └── JvmLauncher.scala   # Spawn target JVM with JDWP enabled
+├── session/
+│   └── Session.scala       # Single active session: client + process refs
+└── tools/
+    ├── Registry.scala
+    ├── DebugLaunch.scala
+    ├── DebugSetBreakpoint.scala
+    ├── DebugSetTracepoint.scala
+    ├── DebugClearBreakpoints.scala
+    ├── DebugInspect.scala
+    ├── DebugStep.scala           # stub
+    ├── DebugEvaluate.scala       # stub
+    ├── DebugContinue.scala
+    ├── DebugGetTraceLog.scala
+    └── DebugTerminate.scala
+```
+
+## License
+
+MIT (or pick something). PRs welcome.

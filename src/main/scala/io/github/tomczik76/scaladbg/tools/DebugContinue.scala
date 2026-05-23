@@ -1,8 +1,8 @@
-package contrapunctus.debugmcp.tools
+package io.github.tomczik76.scaladbg.tools
 
-import contrapunctus.debugmcp.jdi.JdiClient
-import contrapunctus.debugmcp.mcp.Tool
-import contrapunctus.debugmcp.session.Session
+import io.github.tomczik76.scaladbg.jdi.JdiClient
+import io.github.tomczik76.scaladbg.mcp.Tool
+import io.github.tomczik76.scaladbg.session.Session
 
 object DebugContinue extends Tool:
   val name = "debug_continue"

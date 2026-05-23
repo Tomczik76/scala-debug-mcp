@@ -1,38 +1,29 @@
-package contrapunctus.debugmcp.tools
+package io.github.tomczik76.scaladbg.tools
 
-import contrapunctus.debugmcp.jdi.{JdiClient, JvmLauncher}
-import contrapunctus.debugmcp.mcp.Tool
-import contrapunctus.debugmcp.mcp.Tool.Schema as S
-import contrapunctus.debugmcp.session.Session
+import io.github.tomczik76.scaladbg.jdi.{JdiClient, JvmLauncher}
+import io.github.tomczik76.scaladbg.mcp.Tool
+import io.github.tomczik76.scaladbg.mcp.Tool.Schema as S
+import io.github.tomczik76.scaladbg.session.Session
 
-/** Launch a target JVM with debugger attached.
+/** Launch a target JVM with the debugger attached.
   *
-  * Supported invocation modes:
-  *
-  *   - `main_class` + `classpath` (works today). Spawns a JVM directly.
-  *   - `corpus_path` (NYI). Future: map a piece identifier to (main_class,
-  *     classpath, test_filter) by reading .bloop/ project config + test
-  *     framework knowledge.
-  *
-  * Optionally accepts initial breakpoints + tracepoints to set in one call.
-  * After resuming the suspended JVM, blocks until the next stop or termination
-  * and returns a structured snapshot.
+  * Spawns a JVM with JDWP enabled on a free port, attaches via JDI,
+  * applies any initial breakpoints + tracepoints, resumes the JVM, and
+  * blocks until the first stop or termination. Returns either the stop
+  * snapshot (if a breakpoint hit) or completion + trace size.
   */
-object DebugLaunchPiece extends Tool:
-  val name = "debug_launch_piece"
+object DebugLaunch extends Tool:
+  val name = "debug_launch"
 
   val description =
-    """Launch a single target JVM with the debugger attached.
+    """Launch a target JVM with the debugger attached.
       |Required: main_class + classpath (list of jars/directories).
       |Optional: args, jvm_args, cwd, initial breakpoints, initial tracepoints.
       |Returns either the first stop info (if a breakpoint hit) or completion + trace size.
-      |
-      |Note: `corpus_path` mode (auto-derive main_class/classpath from a corpus
-      |piece identifier) is planned but not yet wired.""".stripMargin
+      |Only one debug session is active at a time; call debug_terminate before relaunching.""".stripMargin
 
   val inputSchema: ujson.Obj = S.obj(
-    "corpus_path" -> S.string("Corpus piece identifier (NYI). Use main_class + classpath today."),
-    "main_class"  -> S.string("Fully-qualified main class to launch, e.g. \"contrapunctus.corpus.RunOnePiece\"."),
+    "main_class"  -> S.string("Fully-qualified main class to launch, e.g. \"com.example.MyApp\"."),
     "classpath"   -> S.array(S.string("Path to a jar or classes directory."), "Full classpath as a list."),
     "args"        -> S.array(S.string("CLI argument to pass to main()."), "Optional CLI args."),
     "jvm_args"    -> S.array(S.string("JVM option, e.g. \"-Xmx2g\"."), "Optional JVM options."),
@@ -54,27 +45,22 @@ object DebugLaunchPiece extends Tool:
           "Variables to capture on each hit.",
         ),
       )("file", "line", "log_expressions"),
-      "Initial tracepoints — log without stopping. Killer feature for many-iteration debugging.",
+      "Initial tracepoints — log named variables without stopping. Killer feature for many-iteration debugging.",
     ),
-  )()
+  )("main_class", "classpath")
 
   def invoke(args: ujson.Value): ujson.Obj =
     if Session.isActive then
       Tool.textError("A session is already active. Call debug_terminate first.")
     else
-      val mc         = args.obj.get("main_class").map(_.str)
-      val cp         = args.obj.get("classpath").map(_.arr.map(_.str).toList)
+      val mainClass  = args("main_class").str
+      val classpath  = args("classpath").arr.map(_.str).toList
       val launchArgs = args.obj.get("args").map(_.arr.map(_.str).toList).getOrElse(Nil)
       val jvmArgs    = args.obj.get("jvm_args").map(_.arr.map(_.str).toList).getOrElse(Nil)
       val cwd        = args.obj.get("cwd").map(_.str)
       val initBps    = args.obj.get("breakpoints").map(_.arr.toList).getOrElse(Nil)
       val initTps    = args.obj.get("tracepoints").map(_.arr.toList).getOrElse(Nil)
-
-      (mc, cp) match
-        case (Some(mainClass), Some(classpath)) =>
-          doLaunch(mainClass, classpath, launchArgs, jvmArgs, cwd, initBps, initTps)
-        case _ =>
-          Tool.textError("Need `main_class` + `classpath`. `corpus_path` is not yet wired up.")
+      doLaunch(mainClass, classpath, launchArgs, jvmArgs, cwd, initBps, initTps)
 
   private def doLaunch(
     mainClass:  String,

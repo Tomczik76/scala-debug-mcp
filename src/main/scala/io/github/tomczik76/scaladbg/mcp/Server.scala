@@ -1,6 +1,6 @@
-package contrapunctus.debugmcp.mcp
+package io.github.tomczik76.scaladbg.mcp
 
-import contrapunctus.debugmcp.tools.Registry
+import io.github.tomczik76.scaladbg.tools.Registry
 
 /** MCP server speaking JSON-RPC 2.0 over stdio.
   *
@@ -12,7 +12,7 @@ import contrapunctus.debugmcp.tools.Registry
   */
 object Server:
   private val ProtocolVersion = "2024-11-05"
-  private val ServerName      = "contrapunctus-debug-mcp"
+  private val ServerName      = "scala-debug-mcp"
   private val ServerVersion   = "0.1.0"
 
   def run(): Unit =

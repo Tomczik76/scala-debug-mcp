@@ -1,11 +1,11 @@
-package contrapunctus.debugmcp.tools
+package io.github.tomczik76.scaladbg.tools
 
-import contrapunctus.debugmcp.mcp.Tool
+import io.github.tomczik76.scaladbg.mcp.Tool
 
 /** Central registry of MCP tools the server advertises. */
 object Registry:
   val all: List[Tool] = List(
-    DebugLaunchPiece,
+    DebugLaunch,
     DebugSetBreakpoint,
     DebugSetTracepoint,
     DebugClearBreakpoints,

@@ -1,7 +1,7 @@
-package contrapunctus.debugmcp.tools
+package io.github.tomczik76.scaladbg.tools
 
-import contrapunctus.debugmcp.mcp.Tool
-import contrapunctus.debugmcp.session.Session
+import io.github.tomczik76.scaladbg.mcp.Tool
+import io.github.tomczik76.scaladbg.session.Session
 
 object DebugClearBreakpoints extends Tool:
   val name        = "debug_clear_breakpoints"

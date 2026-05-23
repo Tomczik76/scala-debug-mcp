@@ -1,4 +1,4 @@
-package contrapunctus.debugmcp.jdi
+package io.github.tomczik76.scaladbg.jdi
 
 import com.sun.jdi.*
 import com.sun.jdi.event.*

@@ -1,6 +1,6 @@
-package contrapunctus.debugmcp.session
+package io.github.tomczik76.scaladbg.session
 
-import contrapunctus.debugmcp.jdi.{JdiClient, JvmLauncher}
+import io.github.tomczik76.scaladbg.jdi.{JdiClient, JvmLauncher}
 
 /** Single-session debug state. The MCP server is single-session by design:
   * a Claude turn debugging a corpus piece doesn't need parallel sessions, and

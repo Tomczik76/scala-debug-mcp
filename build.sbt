@@ -4,8 +4,8 @@ ThisBuild / version      := "0.1.0-SNAPSHOT"
 
 lazy val root = (project in file("."))
   .settings(
-    name := "contrapunctus-debug-mcp",
-    Compile / mainClass := Some("contrapunctus.debugmcp.Main"),
+    name := "scala-debug-mcp",
+    Compile / mainClass := Some("io.github.tomczik76.scaladbg.Main"),
     // Required for stdio servers: fork a JVM and connect stdin so the
     // MCP client's messages reach the running server. Without these, sbt
     // captures stdin for its own command loop.
