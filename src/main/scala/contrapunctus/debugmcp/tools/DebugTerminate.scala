@@ -7,11 +7,11 @@ object DebugTerminate extends Tool:
   val name = "debug_terminate"
 
   val description =
-    "Terminate the debuggee, drop all breakpoints/tracepoints, and clear the trace log. Resets the session to idle."
+    "Terminate the debuggee, drop the JdiClient + process, reset session to idle."
 
   val inputSchema: ujson.Obj = ujson.Obj("type" -> "object", "properties" -> ujson.Obj())
 
   def invoke(args: ujson.Value): ujson.Obj =
-    val trace = Session.trace.size
+    val traceSize = Session.client.map(_.traceSize).getOrElse(0)
     Session.reset()
-    Tool.text(s"Session reset. Discarded $trace trace log entries.")
+    Tool.text(s"Session reset. ($traceSize trace entries discarded.)")

@@ -1,5 +1,6 @@
 package contrapunctus.debugmcp.tools
 
+import contrapunctus.debugmcp.jdi.JdiClient
 import contrapunctus.debugmcp.mcp.Tool
 import contrapunctus.debugmcp.session.Session
 
@@ -7,17 +8,36 @@ object DebugContinue extends Tool:
   val name = "debug_continue"
 
   val description =
-    """Resume execution until the next breakpoint, exception, or termination.
-      |Returns the new stop snapshot, or termination info + trace log if execution completed.""".stripMargin
+    """Resume execution until the next breakpoint hit, exception, or termination.
+      |Blocks until that event arrives or 120s timeout. Returns the new snapshot.""".stripMargin
 
   val inputSchema: ujson.Obj = ujson.Obj("type" -> "object", "properties" -> ujson.Obj())
 
   def invoke(args: ujson.Value): ujson.Obj =
-    Session.state match
-      case Session.State.Stopped(_, _) | Session.State.Running =>
-        Tool.text(
-          """[stub] Would call DAP `continue`, then block on next stopped/terminated event.
-            |Pending DAP wire-up.""".stripMargin
-        )
-      case other =>
-        Tool.textError(s"No active debuggee (state: $other). Call debug_launch_piece first.")
+    Session.client match
+      case None    => Tool.textError("No active debug session.")
+      case Some(c) =>
+        c.continueExec()
+        c.waitForStopOrTerminate(timeoutMs = 120_000) match
+          case JdiClient.StopState.Stopped(info) =>
+            val snap = c.snapshot(0)
+            Tool.json(
+              ujson.Obj(
+                "status" -> "stopped",
+                "reason" -> info.reason,
+                "frame"  -> snap.map: s =>
+                  ujson.Obj("file" -> s.file, "line" -> s.line, "method" -> s.method).asInstanceOf[ujson.Value]
+                .getOrElse(ujson.Null),
+              )
+            )
+          case JdiClient.StopState.Terminated =>
+            Tool.json(
+              ujson.Obj(
+                "status"     -> "terminated",
+                "trace_size" -> c.traceSize,
+              )
+            )
+          case JdiClient.StopState.TimedOut =>
+            Tool.text("Timed out after 120s waiting for next stop or termination.")
+          case JdiClient.StopState.Running =>
+            Tool.text("Unexpected state: still running after wait.")

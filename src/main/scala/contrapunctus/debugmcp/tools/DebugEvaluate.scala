@@ -4,31 +4,22 @@ import contrapunctus.debugmcp.mcp.Tool
 import contrapunctus.debugmcp.mcp.Tool.Schema as S
 import contrapunctus.debugmcp.session.Session
 
-/** Evaluate an arbitrary Scala expression in the debuggee. The single most
-  * valuable operation in the whole MCP server: it lets Claude probe state,
-  * test hypothesis fixes ("what if I weighted dominant cadences 1.5×?"), and
-  * understand object graphs without recompiling.
+/** Arbitrary Scala expression evaluation. NOT YET WIRED — needs an
+  * embedded compiler (scala-debug-adapter's evaluator, or scala-3-evaluator
+  * directly). For variable-name-only inspection, use debug_inspect today.
   */
 object DebugEvaluate extends Tool:
   val name = "debug_evaluate"
 
   val description =
-    """Evaluate a Scala expression against live runtime state at the current stop.
-      |The expression sees the frame's locals and the surrounding closure scope.
-      |Use for: probing values, testing fix hypotheses, exploring object graphs.""".stripMargin
+    "Evaluate a Scala expression at the current stop. NOT YET WIRED. Use debug_inspect for variable inspection."
 
   val inputSchema: ujson.Obj = S.obj(
-    "expression"  -> S.string("Scala expression. Can reference locals, `this`, etc."),
-    "frame_index" -> S.integer("Stack frame to evaluate in (default: 0, the top frame)."),
+    "expression"  -> S.string("Scala expression. Pending compiler integration."),
+    "frame_index" -> S.integer("Stack frame (default: 0)."),
   )("expression")
 
   def invoke(args: ujson.Value): ujson.Obj =
-    val expr = args("expression").str
-    Session.state match
-      case Session.State.Stopped(_, _) =>
-        Tool.text(
-          s"""[stub] Would evaluate: $expr
-             |Pending DAP wire-up — will return scala-debug-adapter's structured eval result.""".stripMargin
-        )
-      case other =>
-        Tool.textError(s"Not stopped (state: $other). Evaluate requires the debuggee to be at a stop.")
+    Session.client match
+      case None    => Tool.textError("No active debug session.")
+      case Some(_) => Tool.text("[stub] debug_evaluate not yet wired. Use debug_inspect to see locals.")

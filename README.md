@@ -75,15 +75,39 @@ All tools speak through one persistent debug session.
 
 ## Status
 
-- ✅ MCP stdio server skeleton (initialize, tools/list, tools/call)
-- ✅ Tool definitions with input schemas
-- ⬜ DAP client (scala-debug-adapter subprocess + protocol)
-- ⬜ Session lifecycle (launch test JVM, attach, manage breakpoints)
-- ⬜ Tracepoint emulation (DAP "logMessage" on breakpoint + capture into trace log)
-- ⬜ `until`-predicate stepping (stepLoop in MCP server, not exposed to user)
-- ⬜ Corpus integration (mapping `corpus_path` → sbt test invocation)
+**Working end-to-end:**
+- ✅ MCP stdio server (initialize, tools/list, tools/call)
+- ✅ JDI-based debugger client (attach via JDWP, event pump, deferred breakpoint binding via ClassPrepareEvent)
+- ✅ JVM launcher (spawn target with `-agentlib:jdwp=...,suspend=y`)
+- ✅ `debug_launch_piece` with `main_class` + `classpath` — launches, attaches, applies initial breakpoints/tracepoints, runs
+- ✅ `debug_set_breakpoint` — line-level breakpoints with deferred binding for classes not yet loaded
+- ✅ `debug_set_tracepoint` — log named local variables (or `this`-fields) on each hit without stopping; values via `.toString()` on the debuggee
+- ✅ `debug_inspect` — file/line/method + locals + stack at current stop
+- ✅ `debug_continue` — resume to next stop or termination, blocking up to 120s
+- ✅ `debug_get_trace_log` — structured JSON, paginated, file/ordinal filters
+- ✅ `debug_clear_breakpoints`, `debug_terminate`
 
-The tools currently return placeholder responses describing what they'd do. Run the server with `sbt run` and connect via any MCP client (e.g., add to `.mcp.json` in Claude Code's config).
+**Stubbed (next iterations):**
+- ⬜ Arbitrary Scala expression evaluation — needs scala-debug-adapter or scala-3-evaluator integration. Until then, `log_expressions` entries must be local variable names, and `debug_evaluate` returns a stub.
+- ⬜ `debug_step` (over/in/out/until) — needs `EventRequestManager.createStepRequest` wiring + the `until`-predicate loop. Use `debug_continue` for now.
+- ⬜ Breakpoint conditions / hit counts — schema present but ignored, pending expression eval.
+- ⬜ `corpus_path` mode — automated mapping from "wtc1/fugue5" → (main_class, classpath, test_filter) by reading `.bloop/*.json`. Today, pass `main_class` + `classpath` explicitly.
+
+## Smoke-tested scenarios
+
+A tiny Java target (`SmokeTarget.java`, loops 5x with `i`, `doubled`, `sum`, `label` locals) verifies the full pipeline:
+
+**Tracepoint scenario** — launch with one tracepoint, log 4 variables per iteration. Result: 5 ordered entries, each with all 4 variables stringified correctly.
+
+**Breakpoint scenario** — launch with one breakpoint. Stops at iteration 1 (`i=1, sum=2`), inspect, continue, stops at iteration 2 (`i=2, sum=6`), inspect.
+
+Both flows pass on JDK 21 with the JdiClient in [src/main/scala/.../jdi/](src/main/scala/contrapunctus/debugmcp/jdi/).
+
+## Known gotchas (and why they bit during development)
+
+- **ClassPrepareEvent suspend policy MUST be SUSPEND_ALL.** With SUSPEND_NONE, the VM races ahead while our handler binds the breakpoint, and we miss early iterations. The first 3 of 5 iterations were missed before this fix.
+- **`locationsOfLine(N)` can return multiple locations.** Javac/scalac emit multiple line entries for string-concat-heavy lines and lambda lifting. Binding to all of them produces N hits per source-line execution. We bind only to `locs.head` to get one hit per logical line.
+- **`invokeMethod` for `.toString()` must use `INVOKE_SINGLE_THREADED`.** Otherwise other suspended threads can deadlock if they hold locks the toString implementation needs.
 
 ## Connecting to Claude Code
 

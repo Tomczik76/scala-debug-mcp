@@ -1,68 +1,35 @@
 package contrapunctus.debugmcp.session
 
-import contrapunctus.debugmcp.dap.DapClient
-
-import scala.collection.mutable
+import contrapunctus.debugmcp.jdi.{JdiClient, JvmLauncher}
 
 /** Single-session debug state. The MCP server is single-session by design:
   * a Claude turn debugging a corpus piece doesn't need parallel sessions, and
   * the simplification (no session IDs in every tool call) is significant.
+  *
+  * Source of truth: the JdiClient owns breakpoints/tracepoints/trace log.
+  * Session just tracks the active client + spawned process.
   */
 object Session:
-  enum State:
-    case Idle                                   // no debuggee launched
-    case Running                                // debuggee executing, no stop
-    case Stopped(reason: String, threadId: Int) // at breakpoint, step, exception, etc.
-    case Terminated
 
-  private var stateRef: State                       = State.Idle
-  private val breakpoints: mutable.Buffer[Breakpoint] = mutable.Buffer.empty
-  private val tracepoints: mutable.Buffer[Tracepoint] = mutable.Buffer.empty
-  private val traceLog:    mutable.Buffer[TraceEntry] = mutable.Buffer.empty
-  private var clientOpt:   Option[DapClient]        = None
+  @volatile private var clientRef:  Option[JdiClient]          = None
+  @volatile private var processRef: Option[JvmLauncher.Launched] = None
 
-  def state: State                  = stateRef
-  def client: Option[DapClient]     = clientOpt
-  def allBreakpoints: List[Breakpoint] = breakpoints.toList
-  def allTracepoints: List[Tracepoint] = tracepoints.toList
-  def trace: List[TraceEntry]          = traceLog.toList
+  def client:  Option[JdiClient]            = clientRef
+  def process: Option[JvmLauncher.Launched] = processRef
 
-  def setState(s: State): Unit = stateRef = s
-  def setClient(c: DapClient): Unit = clientOpt = Some(c)
+  def setClient(c: JdiClient): Unit              = clientRef = Some(c)
+  def setProcess(p: JvmLauncher.Launched): Unit  = processRef = Some(p)
 
-  def addBreakpoint(bp: Breakpoint): Unit = breakpoints += bp
-  def addTracepoint(tp: Tracepoint): Unit = tracepoints += tp
-  def appendTrace(entry: TraceEntry): Unit = traceLog += entry
+  def isActive: Boolean = clientRef.isDefined
 
-  def clearBreakpoints(): Unit =
-    breakpoints.clear()
-    tracepoints.clear()
-
-  def reset(): Unit =
-    stateRef = State.Idle
-    breakpoints.clear()
-    tracepoints.clear()
-    traceLog.clear()
-    clientOpt = None
-
-case class Breakpoint(
-  file:        String,
-  line:        Int,
-  condition:   Option[String] = None,
-  hitCondition: Option[String] = None,
-  boundLine:   Option[Int] = None, // actual line bound after scala-debug-adapter resolution
-)
-
-case class Tracepoint(
-  file:           String,
-  line:           Int,
-  logExpressions: List[String],
-)
-
-case class TraceEntry(
-  file:        String,
-  line:        Int,
-  hitOrdinal:  Int,
-  values:      Map[String, String], // expression -> evaluated string form
-  timestampMs: Long,
-)
+  /** Tear down. Best-effort; swallows errors so one failure doesn't block the
+    * other. */
+  def reset(): Unit = synchronized:
+    clientRef.foreach: c =>
+      try c.terminate()
+      catch case _: Throwable => ()
+    processRef.foreach: p =>
+      try p.kill()
+      catch case _: Throwable => ()
+    clientRef  = None
+    processRef = None

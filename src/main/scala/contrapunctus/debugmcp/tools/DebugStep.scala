@@ -4,34 +4,27 @@ import contrapunctus.debugmcp.mcp.Tool
 import contrapunctus.debugmcp.mcp.Tool.Schema as S
 import contrapunctus.debugmcp.session.Session
 
-/** Step with optional `until` predicate.
+/** Stepping (over / in / out, with optional `until` predicate).
   *
-  * Plain stepping is one DAP request per step. "Step until measure == 24" via
-  * naive round-trips would be ~50 tool calls. The `until` predicate lets the
-  * MCP server step in a tight loop locally, evaluating the predicate at each
-  * stop, and only return when it's true (or the debuggee terminates).
+  * Not yet implemented in JdiClient. The JDI primitives are
+  * `EventRequestManager.createStepRequest(thread, size, depth)`; integration
+  * follows the same event-pump pattern as breakpoints. `until` is implemented
+  * in the MCP server side (loop locally, evaluating predicate at each stop)
+  * to avoid round-trip cost — pending arbitrary expression eval.
   */
 object DebugStep extends Tool:
   val name = "debug_step"
 
   val description =
-    """Step execution. With `until`, steps repeatedly until the predicate evaluates to true,
-      |the debuggee terminates, or `max_iterations` is reached. Returns the new stop snapshot.""".stripMargin
+    "Step execution (over/in/out), optionally until a predicate is satisfied. NOT YET WIRED."
 
   val inputSchema: ujson.Obj = S.obj(
     "kind"           -> S.enumStr(Seq("over", "into", "out"), "Step variant."),
-    "until"          -> S.string("Optional Scala predicate; step repeatedly until this returns true."),
-    "max_iterations" -> S.integer("Cap on steps when using `until` (default: 1000)."),
+    "until"          -> S.string("Reserved; needs expression eval."),
+    "max_iterations" -> S.integer("Cap on steps when using `until`."),
   )("kind")
 
   def invoke(args: ujson.Value): ujson.Obj =
-    val kind  = args("kind").str
-    val until = args.obj.get("until").map(_.str)
-    Session.state match
-      case Session.State.Stopped(_, _) =>
-        Tool.text(
-          s"""[stub] Would step $kind${until.map(u => s" until ($u)").getOrElse("")}.
-             |Pending DAP wire-up.""".stripMargin
-        )
-      case other =>
-        Tool.textError(s"Not stopped (state: $other). Step requires the debuggee to be at a stop.")
+    Session.client match
+      case None    => Tool.textError("No active debug session.")
+      case Some(_) => Tool.text("[stub] debug_step not yet wired to JdiClient. Use debug_continue for now.")
