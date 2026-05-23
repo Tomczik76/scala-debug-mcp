@@ -4,7 +4,7 @@ import com.sun.jdi.*
 import com.sun.jdi.event.*
 import com.sun.jdi.request.*
 
-import java.util.concurrent.{CompletableFuture, TimeUnit, TimeoutException}
+import java.util.concurrent.{CompletableFuture, Executors, TimeUnit, TimeoutException}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
@@ -248,24 +248,36 @@ class JdiClient private (val vm: VirtualMachine):
   private def captureTrace(bp: BreakpointEvent, varNames: List[String]): Unit = synchronized:
     val loc    = bp.location()
     val thread = bp.thread()
-    val values: Map[String, String] =
+
+    // Two-phase capture, because invokeMethod (used by stringifyValue to
+    // call .toString on an ObjectReference) temporarily resumes the
+    // thread and INVALIDATES outstanding StackFrame references. If we
+    // mix getValue calls with toString calls, the second variable's
+    // getValue throws "Thread has been resumed".
+    //
+    // Phase 1: collect raw Values from the still-fresh frame.
+    val rawValues: List[(String, Option[Value])] =
       try
-        val frame = thread.frame(0)
+        val frame   = thread.frame(0)
         val visible = frame.visibleVariables().asScala.toList
+        val thisRef = Option(frame.thisObject())
         varNames.map { name =>
-          visible.find(_.name() == name) match
-            case Some(v) => name -> stringifyValue(frame.getValue(v), thread)
-            case None    =>
-              // Fall back to "this" field lookup
-              val maybeField = Option(frame.thisObject()).flatMap { obj =>
-                Option(obj.referenceType().fieldByName(name)).map(f => obj.getValue(f))
-              }
-              maybeField match
-                case Some(v) => name -> stringifyValue(v, thread)
-                case None    => name -> "[not visible]"
-        }.toMap
+          val asLocal = visible.find(_.name() == name).map(v => frame.getValue(v))
+          val asField = thisRef.flatMap { obj =>
+            Option(obj.referenceType().fieldByName(name)).map(f => obj.getValue(f))
+          }
+          name -> asLocal.orElse(asField)
+        }
       catch
-        case t: Throwable => Map("_error" -> t.getMessage)
+        case t: Throwable =>
+          System.err.println(s"[debug-mcp] trace value collection failed at $loc: ${t.getMessage}")
+          varNames.map(n => n -> None)
+
+    // Phase 2: stringify. invokeMethod may invalidate frame refs, but
+    // we've already pulled the raw Values out, so we don't care.
+    val values: Map[String, String] = rawValues.map { case (name, vOpt) =>
+      name -> vOpt.map(v => stringifyValue(v, thread)).getOrElse("[not visible]")
+    }.toMap
 
     hitOrdinal += 1
     trace += TraceCapture(
@@ -298,33 +310,69 @@ class JdiClient private (val vm: VirtualMachine):
         val tail = if a.length() > 20 then s", ...(+${a.length() - 20})" else ""
         s"[${xs.mkString(", ")}$tail]"
       case ref: ObjectReference  =>
-        try
-          val toStringM = ref
-            .referenceType()
-            .methodsByName("toString", "()Ljava/lang/String;")
-            .asScala
-            .headOption
-          toStringM match
-            case Some(m) =>
-              val result = ref.invokeMethod(
-                thread,
-                m,
-                java.util.Collections.emptyList[Value](),
-                ObjectReference.INVOKE_SINGLE_THREADED,
-              )
-              result match
-                case s: StringReference => s.value()
-                case null               => "null"
-                case other              => other.toString
-            case None => ref.toString
-        catch
-          case t: Throwable => s"[toString failed: ${t.getClass.getSimpleName}]"
+        invokeToStringWithTimeout(ref, thread, 2000)
       case other                 => other.toString
+
+  /** Run invokeMethod with a watchdog. If toString takes > timeoutMs, give up
+    * and return a placeholder.
+    *
+    * IMPORTANT: passes `0` as invokeOptions (NOT `INVOKE_SINGLE_THREADED`).
+    *
+    * INVOKE_SINGLE_THREADED keeps other debuggee threads suspended during the
+    * invocation, which sounds safe but causes class-initialization deadlocks:
+    * if the toString needs a class that hasn't been class-loaded yet, JDK's
+    * <clinit> wants the class init lock, which another (now-suspended) thread
+    * might hold. With option=0, all threads can run during the invocation —
+    * minor side effect risk, big robustness win. Even a 3-field case class
+    * (KeyChange) timed out at 2s with INVOKE_SINGLE_THREADED because its
+    * toString touched NoteType/Scale enums whose classes hadn't been
+    * referenced yet. */
+  private def invokeToStringWithTimeout(
+      ref: ObjectReference,
+      thread: ThreadReference,
+      timeoutMs: Long,
+  ): String =
+    val fut = JdiClient.invokeExecutor.submit[String](() =>
+      try
+        val toStringM = ref
+          .referenceType()
+          .methodsByName("toString", "()Ljava/lang/String;")
+          .asScala
+          .headOption
+        toStringM match
+          case Some(m) =>
+            val result = ref.invokeMethod(
+              thread,
+              m,
+              java.util.Collections.emptyList[Value](),
+              0, // see method docstring — NOT INVOKE_SINGLE_THREADED
+            )
+            result match
+              case s: StringReference => s.value()
+              case null               => "null"
+              case other              => other.toString
+          case None => ref.toString
+      catch case t: Throwable => s"[toString failed: ${t.getClass.getSimpleName}]"
+    )
+    try fut.get(timeoutMs, TimeUnit.MILLISECONDS)
+    catch
+      case _: TimeoutException =>
+        s"[toString timed out > ${timeoutMs}ms — type=${ref.referenceType().name()}]"
+      case t: Throwable =>
+        s"[toString errored: ${t.getClass.getSimpleName}: ${t.getMessage}]"
 
   private def simpleNameOf(file: String): String =
     file.split('/').last.split('\\').last
 
 object JdiClient:
+
+  /** Daemon executor used for time-bounded invokeMethod calls. */
+  private val invokeExecutor: java.util.concurrent.ExecutorService =
+    Executors.newCachedThreadPool { r =>
+      val t = new Thread(r, "jdi-invoke-watchdog")
+      t.setDaemon(true)
+      t
+    }
 
   /** Attach to a JVM that was launched with `-agentlib:jdwp=...,server=y` on
     * the given host/port. */
